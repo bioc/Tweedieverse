@@ -94,17 +94,13 @@ test_that("association and Tweedie-index plots write expected artifacts", {
     tweedie.index = c(1.2, 1.6)
   )
 
-  features_file <- file.path(out_dir, "features.tsv")
-  metadata_file <- file.path(out_dir, "metadata.tsv")
   output_file <- file.path(out_dir, "output.tsv")
-  utils::write.table(features, features_file, sep = "\t", quote = FALSE)
-  utils::write.table(metadata, metadata_file, sep = "\t", quote = FALSE)
   utils::write.table(output, output_file, sep = "\t", quote = FALSE, row.names = FALSE)
 
   suppressWarnings(
     Tweedieverse:::association_plots(
-      metadata = metadata_file,
-      features = features_file,
+      metadata = metadata,
+      features = features,
       output_results = output_file,
       write_to = out_dir,
       figures_folder = fig_dir,
@@ -152,15 +148,7 @@ test_that("plot helpers handle empty inputs and direct drawing branches", {
   )
 })
 
-test_that("information-gain and method-argument helpers cover numeric and discrete branches", {
-  df <- data.frame(
-    feature_num = c(1, 2, 3, 4, NA, 6),
-    feature_group = c("low", "low", "high", "high", "low", "high"),
-    target = c("A", "A", "B", "B", "A", "B")
-  )
-
-  expect_gt(Tweedieverse:::IG_numeric(df, "feature_num", "target", bins = 2), 0)
-  expect_gt(Tweedieverse:::IG_discrete(df, "feature_group", "target"), 0)
+test_that("method-argument helpers validate and merge overrides", {
   expect_equal(Tweedieverse:::merge_method_args(list(a = 1), list(b = 2)), list(a = 1, b = 2))
   expect_error(Tweedieverse:::merge_method_args(list(a = 1), "bad"), "list")
   expect_equal(Tweedieverse:::extract_method_args(list(Maaslin2 = list(a = 1)), "Maaslin2"), list(a = 1))
@@ -182,9 +170,10 @@ test_that("assay and MultiAssay helpers cover success and failure branches", {
     colData = metadata
   )
 
-  expect_message(assay_df <- Tweedieverse:::extractAssay(se, "counts"), "extracted")
-  expect_equal(dim(assay_df), c(3, 4))
-  expect_message(expect_null(Tweedieverse:::extractAssay(se, "missing")), "not found")
+  expect_message(assay_matrix <- Tweedieverse:::extractAssay(se, "counts"), "extracted")
+  expect_equal(dim(assay_matrix), c(3, 4))
+  expect_identical(assay_matrix, counts)
+  expect_error(Tweedieverse:::extractAssay(se, "missing"), "Available assays: counts")
   expect_true(Tweedieverse:::is_multiassay_experiment(
     MultiAssayExperiment::MultiAssayExperiment(experiments = list(rna = se), colData = metadata)
   ))
@@ -192,10 +181,7 @@ test_that("assay and MultiAssay helpers cover success and failure branches", {
   expect_identical(Tweedieverse:::coerce_multiassay_experiment_input(se), se)
   expect_error(Tweedieverse:::coerce_multiassay_experiment_input(list()), "not supported")
 
-  metadata_file <- tempfile(fileext = ".tsv")
-  utils::write.table(metadata, metadata_file, sep = "\t", quote = FALSE)
   expect_equal(Tweedieverse:::extract_multiassay_metadata(se, metadata), metadata)
-  expect_equal(Tweedieverse:::extract_multiassay_metadata(se, metadata_file), metadata)
 })
 
 test_that("size-factor helpers cover additional normalization and validation branches", {
@@ -246,7 +232,15 @@ test_that("median comparison and CCT helpers cover edge cases", {
   expect_equal(no_use$coef_median, df$effect_size)
   expect_equal(Tweedieverse:::tweedieverse_cct(c(0, 0.5)), 0)
   expect_equal(Tweedieverse:::tweedieverse_cct(c(1, NA)), 1)
-  expect_error(Tweedieverse:::tweedieverse_cct(c(0, 1)), "exact 0")
+  expect_equal(Tweedieverse:::tweedieverse_cct(c(0.001, NA)), 0.001)
+  expect_identical(Tweedieverse:::tweedieverse_cct(c(NA, NA)), NA_real_)
+  expect_equal(Tweedieverse:::tweedieverse_cct(c(0, 1)), 0)
+  expect_equal(Tweedieverse:::tweedieverse_cct(c(1, 0)), 0)
+  expect_equal(Tweedieverse:::tweedieverse_cct(c(0.001, 1)), 1)
+  expect_equal(
+    Tweedieverse:::tweedieverse_cct(c(0.01, NA, 0.02), weights = c(1, 7, 2)),
+    Tweedieverse:::tweedieverse_cct(c(0.01, 0.02), weights = c(1, 2))
+  )
   expect_error(Tweedieverse:::tweedieverse_cct(c(-0.1, 0.5)), "between 0 and 1")
   expect_error(Tweedieverse:::tweedieverse_cct(c(0.2, 0.3), weights = 1), "same length")
   expect_error(Tweedieverse:::tweedieverse_cct(c(0.2, 0.3), weights = c(1, -1)), "non-negative")
@@ -294,4 +288,20 @@ test_that("presence-absence helper functions augment, fit, and combine results",
 
   expect_true(all(c("pval_presence", "base.model_presence", "pval_abundance") %in% colnames(combined)))
   expect_true(all(combined$base.model == "CCT"))
+
+  presence$pval[presence$feature == "feat1"] <- 1
+  abundance$pval[abundance$feature == "feat1"] <- 0
+  combined <- Tweedieverse:::combine_abundance_presence_results(abundance, presence)
+  expect_equal(combined$pval_presence, c(1, NA_real_))
+  expect_equal(combined$pval, c(0, 0.2))
+  expect_equal(combined$qval, stats::p.adjust(combined$pval, method = "BH"))
+
+  features$feat1 <- c(0, 0, 0, rep(1, 7))
+  metadata$group[1] <- NA
+  default_fit <- Tweedieverse:::fit_presence_absence_model(features, metadata, formula)
+  expect_true(all(is.na(default_fit$pval)))
+  relaxed_fit <- Tweedieverse:::fit_presence_absence_model(
+    features, metadata, formula, min_presence_absence_count = 2L
+  )
+  expect_false(is.na(relaxed_fit$pval[relaxed_fit$feature == "feat1"]))
 })
